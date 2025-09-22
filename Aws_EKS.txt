@@ -1,0 +1,413 @@
+Aws EKS Notes:
+#############
+What is EKS?
+EKS is managed kubernetes service.
+Meaning
+Aws manages master node
+Necessary app -pre installed like runtime,master process.
+Manage the scaling and backup when required.
+
+We are responsible to manage only worker nodes.
+
+How to use eks?
+We can create one eks cluster with k8s version,vpc.
+Need to create node group(Group of nodes).
+Attach node group to cluster and provide security group and other details.
+With node group we have autoscaling.
+We need to define max and min of node to nodegroup which will scale up
+and scale down based on load.
+Finally you need to connect from your local machine to deploy applications
+using kubectl.
+
+
+If you want to create cluster from cli then we can use eksctl tool which is
+provided by the community.
+
+what makes eksctl special?
+it you execute eksctl create cluster then it will use all the default value
+and create cluster for you.
+If you want to customize then you need to modify the parameters.
+
+We need two IAM roles to create eks cluster.
+1) IAM Role for EKS Cluster -- AmazonEKSClusterPolicy
+What it allows:
+Communicates with other AWS services like EC2, ELB, IAM, CloudWatch.
+Manages Kubernetes control plane actions like scheduling, networking, 
+and health checks.
+
+2) IAM Role for EKS Nodes -- AmazonEKSWorkerNodePolicy (Allows to communciate with cluster and join)
+                          -- AmazonEC2ContainerRegistryReadOnly (Allows to pull images from ecr)
+						  -- AmazonEKS_CNI_Policy (Allows to manage ips to pod)
+						 
+Aws CCM:
+############################
+We get aws cloud control manager (CCM) integrated with eks
+to manage cloud resources like load balancer,persistent volumes and node management.
+
+Setup EKS cluster using below yaml file:
+########################################
+filename: eks-free-tier.yaml
+==============================
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: free-tier-eks
+  region: us-east-1
+  version: "1.28"
+
+vpc:
+  clusterEndpoints:
+    publicAccess: true
+    privateAccess: false
+  publicAccessCidrs:
+    - 0.0.0.0/0  # Replace with your IP for security
+
+nodeGroups:
+  - name: free-tier-nodes
+    instanceType: t3.small
+    desiredCapacity: 2
+    minSize: 2
+    maxSize: 3
+    volumeSize: 20
+    iam:
+      withAddonPolicies:
+        autoScaler: true
+        ebs: true
+        albIngress: true
+
+Execute below command to create cluster:
+########################################
+eksctl create cluster -f eks-free-tier.yaml
+
+HPA: Horizontal pod autoscaler, this will helps to automatically
+Scale number of pods based on metrics.
+Based on cpu metrics or request per second.
+
+How to setup pod and assign hpa:
+################################
+nginx-deployment.yaml
+#####################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx-deployment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      containers:
+      - name: nginx
+        image: nginx
+        resources:
+          requests:
+            cpu: 100m
+          limits:
+            cpu: 200m
+        ports:
+        - containerPort: 80
+
+hpa.yaml
+########
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: nginx-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: nginx-deployment
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 50
+
+Create one service file:
+########################
+nginx-nodeport-service.yaml
+###########################
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx-service
+spec:
+  type: NodePort
+  selector:
+    app: nginx  # Make sure this matches your deployment labels
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30080  # Must be between 30000–32767
+
+check metrics for nodes and pods:
+#################################
+kubectl top nodes
+kubectl top pods
+kubectl get hpa
+
+Cross check the metrics dispalyed on screen.
+we have configured 50% as hpa and if it is more than 50% then it will scale
+
+Let's add some fake load to our nginx deployment:
+
+load-generator.yaml
+###################
+apiVersion: v1
+kind: Pod
+metadata:
+  name: load-generator
+spec:
+  containers:
+  - name: busybox
+    image: busybox
+    command: ["/bin/sh"]
+    args: ["-c", "while true; do wget -q -O- http://nginx-service.default.svc.cluster.local; done"]
+
+With in 2-3 minutes of time hpa will scale new pods based on min  and max.
+
+To decrease load then delete load-generator pod and it will decrease pods in few minutes.
+  
+cron job:
+#########
+THis wil help you to execute a job based on schedule.
+
+How to setup:
+############
+Create one cronjob.yaml
+#######################
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: test-cronjob
+  namespace: default
+spec:
+  # Cron schedule: “* * * * *” = every minute
+  schedule: "*/1 * * * *"
+  # Optional: limit number of successful/failed history
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+          - name: date-printer
+            # Lightweight image that has “date”
+            image: busybox:1.35
+            args:
+              - /bin/sh
+              - -c
+              - date; echo "Hello from EKS CronJob"
+
+Run cronjob: kubectl apply -f cronjob.yaml
+How to test: kubectl get cronjob
+and check logs to see date: kubectl get pods and check logs.
+
+Job:
+####
+THis will help you to execute a one time task.
+
+secret manager:
+###############
+Aws secret manager will help you to store any secret data.
+
+1) Create secret with name db-credentials in secret manager service.
+2) Enable OIDC (Open id connect) Provider for EKS.
+OIDC will help us to check the token provided for eks to trust the identity of pod.
+3) create OIDC connector for cluster using ekstl.
+eksctl utils associate-iam-oidc-provider \
+  --region <your-region> \
+  --cluster <your-cluster-name> \
+  --approve
+4) Create iam policy using below json template.
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["secretsmanager:GetSecretValue"],
+    "Resource": "arn:aws:secretsmanager:us-east-1:915992498174:secret:db-credentials1*"
+  }]
+}
+Name of policy: SecretsManagerAccessPolicy
+5) Create one role with custom trust policy using below json format and attach the policy created in step 4.
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Principal": {
+      "Federated": "arn:aws:iam::915992498174:oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/<oidc-id>"
+    },
+    "Action": "sts:AssumeRoleWithWebIdentity",
+    "Condition": {
+      "StringEquals": {
+        "oidc.eks.us-east-1.amazonaws.com/id/<oidc-id>:sub": "system:serviceaccount:<namespace>:<serviceaccount-name>"
+      }
+    }
+  }]
+}
+
+Name the role as : SecretsManagerAccessRole
+6) Create Kubernetes Service Account
+Filename: serviceaccount.yaml
+#############################
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: secrets-sa
+  namespace: default
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::915992498174:role/SecretsManagerAccessRole
+
+A Service Account is like an identity card for your pods, allowing them to 
+access the Kubernetes API and AWS services securely, 
+based on the permissions they are granted.
+7)Deploy pod using service account.
+deployment.yaml
+###############
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: secret-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: secret-app
+  template:
+    metadata:
+      labels:
+        app: secret-app
+    spec:
+      serviceAccountName: secrets-sa
+      containers:
+      - name: app
+        image: amazonlinux
+        command: [ "/bin/sh", "-c" ]
+        args:
+          - "yum install -y aws-cli jq; \
+             aws secretsmanager get-secret-value --secret-id db-credentials --region us-east-1 | jq .SecretString"
+
+Create deployment: kubectl apply -f deployment.yaml
+8) Test the credentials by checking logs.
+kubectl logs -l app=secret-app
+you can see the secret details in logs.
+
+CLuster Autoscaler:
+###################
+This will help you to scale number of worker nodes based on pending pods.
+
+How to setup:
+############
+1) Get the name of autoscaling group.
+# aws autoscaling describe-auto-scaling-groups --query "AutoScalingGroups[*].AutoScalingGroupName" --output table
+2) update the tags with name and execute below command.
+# aws autoscaling create-or-update-tags --tags \
+ResourceId=<ASG_NAME>,ResourceType=auto-scaling-group,Key=k8s.io/cluster-autoscaler/enabled,Value=true,PropagateAtLaunch=true \
+ResourceId=<ASG_NAME>,ResourceType=auto-scaling-group,Key=k8s.io/cluster-autoscaler/medium-eks-cluster,Value=owned,PropagateAtLaunch=true
+
+{k8s.io/cluster-autoscaler/enabled: Tells CA to manage this ASG.
+k8s.io/cluster-autoscaler/<cluster-name>: Helps CA discover this node group.}
+
+
+3) create iam policy for cluster autoscaling.
+Policy name: AmazonEKSClusterAutoscalerPolicy
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ec2:DescribeInstances",
+                "ec2:DescribeInstanceTypes",
+                "ec2:DescribeRegions",
+                "ec2:DescribeAvailabilityZones",
+                "ec2:DescribeSpotPriceHistory",
+                "ec2:DescribeSecurityGroups",
+                "ec2:DescribeKeyPairs",
+                "ec2:RunInstances",
+                "ec2:TerminateInstances",
+                "ec2:DescribeInstanceStatus",
+                "ec2:DescribeLaunchTemplateVersions",
+                "ec2:DescribeLaunchTemplates",
+                "ec2:DescribeImages",
+                "ec2:CreateTags",
+                "ec2:DescribeTags",
+                "autoscaling:DescribeAutoScalingGroups",
+                "autoscaling:DescribeLaunchConfigurations",
+                "autoscaling:UpdateAutoScalingGroup",
+                "autoscaling:DescribeScalingActivities",
+                "autoscaling:DescribeTags",
+                "autoscaling:SetDesiredCapacity",
+                "autoscaling:TerminateInstanceInAutoScalingGroup"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+
+4) setup IAM Service Account for Cluster Autoscaler 
+eksctl create iamserviceaccount \
+  --cluster <your-cluster-name> \
+  --namespace kube-system \
+  --name cluster-autoscaler \
+  --attach-policy-arn arn:aws:iam::<AWS_ACCOUNT_ID>:policy/AmazonEKSClusterAutoscalerPolicy \
+  --approve
+
+5) Install Cluster Autoscaler in the EKS Cluster
+kubectl apply -f https://raw.githubusercontent.com/kubernetes/autoscaler/cluster-autoscaler-1.29.0/cluster-autoscaler/cloudprovider/aws/examples/cluster-autoscaler-autodiscover.yaml
+
+6)Once the Cluster Autoscaler is deployed, you'll need to patch the deployment to ensure it's properly configured with your cluster name and the right settings.
+kubectl -n kube-system edit deployment.apps/cluster-autoscaler
+
+Replace with your cluster name either in args or command under container specifications.
+
+7) Verify the Deployment by checking logs.
+kubectl -n kube-system logs deployment/cluster-autoscaler
+
+8) Test the Autoscaler by Creating a High Resource Demand
+Create a test deployment with name test-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test-deployment
+spec:
+  replicas: 5
+  selector:
+    matchLabels:
+      app: test
+  template:
+    metadata:
+      labels:
+        app: test
+    spec:
+      containers:
+      - name: test-container
+        image: nginx
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "512Mi"
+
+Try to describe CA deplyoment and check if new nodes are scaling.
+kubectl describe deployment/cluster-autoscaler -n kube-system
+kubectl get nodes --> and you can see new nodes provisioned
+
+Execute the below command to delete the cluster.
+eksctl delete cluster medium-eks-cluster
+
+
+		  
+

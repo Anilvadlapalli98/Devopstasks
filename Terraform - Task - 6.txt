@@ -1,0 +1,151 @@
+provider "aws" {
+  region = "us-east-1"
+}
+
+# 1. Create a VPC
+resource "aws_vpc" "my_vpc" {
+  cidr_block = "10.0.0.0/16"
+
+  tags = {
+    Name = "my-vpc"
+  }
+}
+
+# 2. Create an Internet Gateway
+resource "aws_internet_gateway" "my_igw" {
+  vpc_id = aws_vpc.my_vpc.id
+
+  tags = {
+    Name = "my-igw"
+  }
+}
+
+# 3. Create a Custom Route Table
+resource "aws_route_table" "my_route_table" {
+  vpc_id = aws_vpc.my_vpc.id
+
+  route {
+    cidr_block = "0.0.0.0/0"                    # Internet traffic
+    gateway_id = aws_internet_gateway.my_igw.id
+  }
+
+  tags = {
+    Name = "my-route-table"
+  }
+}
+
+# 4. Create a Public Subnet
+resource "aws_subnet" "my_subnet" {
+  vpc_id                  = aws_vpc.my_vpc.id
+  cidr_block              = "10.0.1.0/24"
+  availability_zone       = "us-east-1a"
+  map_public_ip_on_launch = true
+
+  tags = {
+    Name = "my-public-subnet"
+  }
+}
+
+# 5. Associate Subnet with Route Table
+resource "aws_route_table_association" "my_rta" {
+  subnet_id      = aws_subnet.my_subnet.id
+  route_table_id = aws_route_table.my_route_table.id
+}
+
+# 6. Create a Security Group
+resource "aws_security_group" "my_sg" {
+  name        = "allow-ssh-http-https"
+  description = "Allow SSH (22), HTTP (80), and HTTPS (443)"
+  vpc_id      = aws_vpc.my_vpc.id
+
+  # Inbound Rules - What traffic is allowed IN
+  ingress {
+    description = "Allow SSH"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]  # Allow from anywhere
+  }
+
+  ingress {
+    description = "Allow HTTP"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  ingress {
+    description = "Allow HTTPS"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  # Outbound Rules - Allow all traffic to go out
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"           # -1 means all protocols
+    cidr_blocks = ["0.0.0.0/0"]  # Allow to anywhere
+  }
+
+  tags = {
+    Name = "my-security-group"
+  }
+}
+
+# 7. Create a Network Interface in the subnet with private IP
+resource "aws_network_interface" "my_eni" {
+  subnet_id       = aws_subnet.my_subnet.id
+  private_ips     = ["10.0.1.100"]               # Pick an IP from the subnet range (10.0.1.0/24)
+  security_groups = [aws_security_group.my_sg.id]
+
+  tags = {
+    Name = "my-network-interface"
+  }
+}
+
+# 8. Allocate Elastic IP
+resource "aws_eip" "my_eip" {
+  domain = "vpc"
+
+  tags = {
+    Name = "my-elastic-ip"
+  }
+}
+
+# 9. Associate Elastic IP with Network Interface
+resource "aws_eip_association" "eip_assoc" {
+  allocation_id        = aws_eip.my_eip.id
+  network_interface_id = aws_network_interface.my_eni.id
+}
+
+# 10. Create an EC2 instance
+resource "aws_instance" "ubuntu_web" {
+  ami           = "ami-0c7217cdde317cfec"  # Ubuntu 22.04 LTS (for us-east-1, update if needed)
+  instance_type = "t2.micro"
+  
+  network_interface {
+    network_interface_id = aws_network_interface.my_eni.id
+    device_index         = 0
+  }
+
+  key_name = "prabhas"  # Replace with your EC2 key pair name
+
+  user_data = <<-EOF
+              #!/bin/bash
+              sudo apt update
+              sudo apt install -y apache2
+              sudo systemctl enable apache2
+              sudo systemctl start apache2
+              EOF
+
+  tags = {
+    Name = "ubuntu-apache-server"
+  }
+}
+
+=================================================================================================
+

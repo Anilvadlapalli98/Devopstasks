@@ -1,0 +1,25 @@
+Java Application:
+================
+First method:
+------------
+1) Git
+2) Maven
+3) Nexus
+4) Tomcat
+
+Second method:
+------------
+1) Git
+2) Maven
+3) Nexus
+4) Docker (ECS)
+
+Third method:
+------------
+1) Git
+2) Maven
+3) Nexus
+4) Kubernetes (EKS)
+
+
+https://github.com/Raheman456/onlinebookstore    (online bookstore)
